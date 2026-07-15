@@ -1,0 +1,192 @@
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+
+<div style="font-family: sans-serif; max-width: 650px; margin: 20px auto; padding: 20px; background: #0f172a; color: #f8fafc; border-radius: 16px; box-shadow: 0 10px 25px rgba(0,0,0,0.4);">
+  
+  <h2 style="text-align: center; color: #38bdf8; margin-top: 0; margin-bottom: 5px;">📱 분실폰 위치 찾기 & 사이렌 오버레이</h2>
+  <p style="text-align: center; color: #94a3b8; font-size: 13px; margin-bottom: 20px;">기기의 실제 GPS 좌표를 지도에 찍고, 분실 시 찾을 수 있도록 경보음을 울립니다.</p>
+
+  <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 20px;">
+    <button id="locateBtn" style="padding: 12px; background: #0ea5e9; color: #fff; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; transition: background 0.2s;">
+      📍 실시간 위치 추적 시작
+    </button>
+    <button id="alarmBtn" style="padding: 12px; background: #ef4444; color: #fff; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; transition: background 0.2s;">
+      🚨 비상 경보 사이렌 울리기
+    </button>
+  </div>
+
+  <div style="background: #1e293b; padding: 12px; border-radius: 8px; margin-bottom: 15px; font-size: 13px; line-height: 1.6;">
+    <div style="display: flex; justify-content: space-between;">
+      <span>상태:</span> <span id="status" style="font-weight: bold; color: #38bdf8;">대기 중</span>
+    </div>
+    <div style="display: flex; justify-content: space-between;">
+      <span>위도(Lat):</span> <span id="latVal" style="font-family: monospace;">-</span>
+    </div>
+    <div style="display: flex; justify-content: space-between;">
+      <span>경도(Lng):</span> <span id="lngVal" style="font-family: monospace;">-</span>
+    </div>
+  </div>
+
+  <div id="map" style="width: 100%; height: 350px; border-radius: 12px; border: 2px solid #334155; background: #1e293b;"></div>
+
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<script>
+  const locateBtn = document.getElementById('locateBtn');
+  const alarmBtn = document.getElementById('alarmBtn');
+  const statusTxt = document.getElementById('status');
+  const latVal = document.getElementById('latVal');
+  const lngVal = document.getElementById('lngVal');
+
+  let map = null;
+  let marker = null;
+  let watchId = null;
+
+  // 오디오 합성용 변수 (사이렌 소리)
+  let audioCtx = null;
+  let sirenInterval = null;
+  let osc1 = null;
+  let osc2 = null;
+  let gainNode = null;
+  let isAlarmPlaying = false;
+
+  // 1. 지도 초기화 (기본 위치: 서울시청)
+  function initMap(lat, lng) {
+    map = L.map('map').setView([lat, lng], 16);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '© OpenStreetMap contributors'
+    }).addTo(map);
+
+    marker = L.marker([lat, lng]).addTo(map)
+      .bindPopup('<b>내 핸드폰 위치</b>')
+      .openPopup();
+  }
+
+  // 기본 지도 띄우기
+  initMap(37.5665, 126.9780);
+
+  // 2. 실시간 위치 추적 함수
+  locateBtn.addEventListener('click', () => {
+    if (!navigator.geolocation) {
+      alert("이 기기는 GPS 위치 추적을 지원하지 않습니다.");
+      return;
+    }
+
+    if (watchId !== null) {
+      // 이미 추적 중이면 멈춤
+      navigator.geolocation.clearWatch(watchId);
+      watchId = null;
+      locateBtn.innerText = "📍 실시간 위치 추적 시작";
+      locateBtn.style.background = "#0ea5e9";
+      statusTxt.innerText = "추적 중지됨";
+      statusTxt.style.color = "#94a3b8";
+      return;
+    }
+
+    statusTxt.innerText = "위치 탐색 중...";
+    statusTxt.style.color = "#fbbf24";
+
+    // 위치 변동 시마다 자동으로 실행되는 감시 함수
+    watchId = navigator.geolocation.watchPosition((position) => {
+      const lat = position.coords.latitude;
+      const lng = position.coords.longitude;
+
+      latVal.innerText = lat.toFixed(6);
+      lngVal.innerText = lng.toFixed(6);
+      statusTxt.innerText = "실시간 추적 중 🟢";
+      statusTxt.style.color = "#4ade80";
+
+      // 지도 중심 이동 및 마커 업데이트
+      const newPos = [lat, lng];
+      map.setView(newPos, 17);
+      marker.setLatLng(newPos);
+      marker.getPopup().setContent(`<b>여기에 있습니다!</b><br>오차범위: 약 ${position.coords.accuracy.toFixed(0)}m`).openPopup();
+
+    }, (error) => {
+      statusTxt.innerText = "위치 획득 실패 (권한 필요)";
+      statusTxt.style.color = "#f87171";
+      alert("위치 정보 권한을 허용해 주세요!");
+    }, {
+      enableHighAccuracy: true, // GPS 센서 우선 사용 옵션
+      maximumAge: 0,
+      timeout: 10000
+    });
+
+    locateBtn.innerText = "⏹️ 추적 중지하기";
+    locateBtn.style.background = "#475569";
+  });
+
+  // 3. 비상 경보음 사이렌 신디사이저 함수 (Web Audio API)
+  alarmBtn.addEventListener('click', () => {
+    if (isAlarmPlaying) {
+      stopSiren();
+    } else {
+      startSiren();
+    }
+  });
+
+  function startSiren() {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    
+    // 볼륨 조절 노드
+    gainNode = audioCtx.createGain();
+    gainNode.gain.setValueAtTime(0.3, audioCtx.currentTime);
+    gainNode.connect(audioCtx.destination);
+
+    // 두 개의 주파수 오실레이터로 앵앵거리는 실제 사이렌 음색 합성
+    osc1 = audioCtx.createOscillator();
+    osc2 = audioCtx.createOscillator();
+    
+    osc1.type = 'sawtooth'; // 톱니파 (날카로운 소리)
+    osc2.type = 'sine';     // 사인파
+
+    osc1.connect(gainNode);
+    osc2.connect(gainNode);
+
+    osc1.start();
+    osc2.start();
+
+    // 주파수를 변조하여 위아래로 앵앵 울리는 효과 생성 (주파수 스윕)
+    let frequencyDirection = true;
+    let baseFreq = 600;
+
+    sirenInterval = setInterval(() => {
+      if (frequencyDirection) {
+        baseFreq += 40;
+        if (baseFreq >= 1000) frequencyDirection = false;
+      } else {
+        baseFreq -= 40;
+        if (baseFreq <= 500) frequencyDirection = true;
+      }
+      osc1.frequency.setValueAtTime(baseFreq, audioCtx.currentTime);
+      osc2.frequency.setValueAtTime(baseFreq * 1.2, audioCtx.currentTime);
+    }, 30);
+
+    isAlarmPlaying = true;
+    alarmBtn.innerText = "⏹️ 경보음 끄기";
+    alarmBtn.style.background = "#475569";
+  }
+
+  function stopSiren() {
+    if (sirenInterval) {
+      clearInterval(sirenInterval);
+      sirenInterval = null;
+    }
+    if (osc1) {
+      osc1.stop();
+      osc1 = null;
+    }
+    if (osc2) {
+      osc2.stop();
+      osc2 = null;
+    }
+    if (audioCtx) {
+      audioCtx.close();
+      audioCtx = null;
+    }
+    isAlarmPlaying = false;
+    alarmBtn.innerText = "🚨 비상 경보 사이렌 울리기";
+    alarmBtn.style.background = "#ef4444";
+  }
+</script>
